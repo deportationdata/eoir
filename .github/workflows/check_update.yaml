@@ -28,7 +28,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          HEADERS=$(curl -sI "https://fileshare.eoir.justice.gov/EOIR%20Case%20Data.zip")
+          # EOIR changes the filename, so check every zip on its page and take the newest
+          URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
+            echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
+          done | sort -n | tail -1 | cut -d' ' -f2)
+          echo "Remote URL:           $URL"
+          HEADERS=$(curl -sfI "$URL")
 
           LAST_MODIFIED=$(echo "$HEADERS" | grep -i "^last-modified:" | tr -d '\r' | cut -d' ' -f2-)
           ETAG=$(echo "$HEADERS" | grep -i "^etag:" | tr -d '\r' | cut -d' ' -f2-)
@@ -77,6 +82,17 @@ jobs:
             echo "changed=false" >> $GITHUB_OUTPUT
             exit 0
           fi
+
+          # Same byte size as the last file we processed means the same data was re-uploaded
+          SIZE=$(echo "$HEADERS" | grep -i '^content-length:' | tr -dc 0-9)
+          if [ "$SIZE" = "$(cat .last_size)" ]; then
+            echo "Same size as the last file ($SIZE bytes) — skipping download."
+            echo "changed=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # Fail if the zip index (the last 64 KB) doesn't list the case table
+          curl -sf -r -65536 "$URL" | grep -qa A_TblCase.csv
 
           echo "changed=true" >> $GITHUB_OUTPUT
           {

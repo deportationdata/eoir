@@ -24,7 +24,7 @@ on:
       download_url:
         required: false
         type: string
-        default: "https://fileshare.eoir.justice.gov/EOIR%20Case%20Data.zip"
+        default: ""
   pull_request:
     branches: [main]
     paths:
@@ -59,10 +59,15 @@ jobs:
 
       - name: Download data
         env:
-          DOWNLOAD_URL: ${{ inputs.download_url || 'https://fileshare.eoir.justice.gov/EOIR%20Case%20Data.zip' }}
+          DOWNLOAD_URL: ${{ inputs.download_url }}
         run: |
           mkdir -p inputs_eoir
-          wget -O eoir_data.zip "$DOWNLOAD_URL"
+          # EOIR changes the filename, so check every zip on its page and take the newest
+          URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
+            echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
+          done | sort -n | tail -1 | cut -d' ' -f2)
+          wget -O eoir_data.zip "${DOWNLOAD_URL:-$URL}"
+          stat -c %s eoir_data.zip > .last_size
 
       - name: Unzip data
         run: |
@@ -106,7 +111,7 @@ jobs:
           git config --local user.name "GitHub Action"
 
           git checkout -b eoir-update-$(date +%Y-%m-%d)
-          git add data/cases.parquet .last_modified
+          git add data/cases.parquet .last_modified .last_size
 
           if git diff --cached --quiet; then
             echo "No changes to commit"
