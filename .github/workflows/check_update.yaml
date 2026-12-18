@@ -12,6 +12,11 @@ permissions:
   actions: write
   pull-requests: write
 
+# Wait for a running check (and the processing it starts) instead of cancelling it
+concurrency:
+  group: check-eoir-update
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
