@@ -34,11 +34,35 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # EOIR changes the filename, so check every zip on its page and take the newest
-          URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
-            echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
-          done | sort -n | tail -1 | cut -d' ' -f2)
+          # The page fetch is sometimes refused or served without the links, so try it a few times
+          PAGE_URL=https://www.justice.gov/eoir/foia-library-0
+          PAGE=$(mktemp)
+          URL=""
+          for ATTEMPT in 1 2 3; do
+            STATUS=$(curl -sL --max-time 60 -o "$PAGE" -w '%{http_code}' "$PAGE_URL" || true)
+            LINKS=$(grep -ioE "https?://[^\"']+\.zip" "$PAGE" | sed 's/ /%20/g' || true)
+            # A zip whose headers can't be read is left out rather than dated as today
+            URL=$(echo "$LINKS" | while read -r u; do
+              [ -n "$u" ] || continue
+              LM=$(curl -sfI --retry 3 --retry-delay 10 "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)
+              if [ -n "$LM" ]; then
+                echo "$(date -d "$LM" +%s) $u"
+              fi
+            done | sort -n | tail -1 | cut -d' ' -f2)
+            if [ -n "$URL" ]; then
+              break
+            fi
+            echo "Attempt $ATTEMPT: no usable zip link (page HTTP status $STATUS, $(echo "$LINKS" | grep -c .) zip links on the page)."
+            if [ "$ATTEMPT" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          if [ -z "$URL" ]; then
+            echo "::error::Could not find the EOIR zip on $PAGE_URL after 3 attempts (last page HTTP status $STATUS). The page may be blocking the runner or may have changed."
+            exit 1
+          fi
           echo "Remote URL:           $URL"
-          HEADERS=$(curl -sfI "$URL")
+          HEADERS=$(curl -sfI --retry 3 --retry-delay 10 "$URL")
 
           LAST_MODIFIED=$(echo "$HEADERS" | grep -i "^last-modified:" | tr -d '\r' | cut -d' ' -f2-)
           ETAG=$(echo "$HEADERS" | grep -i "^etag:" | tr -d '\r' | cut -d' ' -f2-)
