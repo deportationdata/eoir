@@ -24,6 +24,7 @@ jobs:
       changed: ${{ steps.check.outputs.changed }}
       last_modified: ${{ steps.check.outputs.last_modified }}
       etag: ${{ steps.check.outputs.etag }}
+      url: ${{ steps.check.outputs.url }}
 
     steps:
       - uses: actions/checkout@v4
@@ -41,24 +42,40 @@ jobs:
           for ATTEMPT in 1 2 3; do
             STATUS=$(curl -sL --max-time 60 -o "$PAGE" -w '%{http_code}' "$PAGE_URL" || true)
             LINKS=$(grep -ioE "https?://[^\"']+\.zip" "$PAGE" | sed 's/ /%20/g' || true)
-            # A zip whose headers can't be read is left out rather than dated as today
-            URL=$(echo "$LINKS" | while read -r u; do
+            # Every zip's date must be readable: skipping one could make an older zip look newest
+            DATED=""
+            UNREADABLE=""
+            while read -r u; do
               [ -n "$u" ] || continue
               LM=$(curl -sfI --retry 3 --retry-delay 10 "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)
               if [ -n "$LM" ]; then
-                echo "$(date -d "$LM" +%s) $u"
+                DATED+="$(date -d "$LM" +%s) $u"$'\n'
+              else
+                UNREADABLE+="$u "
               fi
-            done | sort -n | tail -1 | cut -d' ' -f2)
-            if [ -n "$URL" ]; then
+            done <<< "$LINKS"
+            if [ -n "$DATED" ] && [ -z "$UNREADABLE" ]; then
+              URL=$(printf '%s' "$DATED" | sort -n | tail -1 | cut -d' ' -f2)
               break
             fi
-            echo "Attempt $ATTEMPT: no usable zip link (page HTTP status $STATUS, $(echo "$LINKS" | grep -c .) zip links on the page)."
+            echo "Attempt $ATTEMPT: page HTTP status $STATUS, $(echo "$LINKS" | grep -c .) zip links on the page, unreadable: ${UNREADABLE:-none}"
+            # Record what was served instead, to tell a blocked runner from a broken page
+            if [ -z "$LINKS" ]; then
+              echo "  Page size:  $(wc -c < "$PAGE" | tr -d ' ') bytes"
+              echo "  Page title: $(tr '\r\n' '  ' < "$PAGE" | grep -ioE '<title[^>]*>[^<]*' | head -1 | sed 's/^[^>]*>//' | cut -c1-200)"
+              echo "  First lines:"
+              grep -v '^[[:space:]]*$' "$PAGE" | head -5 | cut -c1-200 | sed 's/^/  | /' || true
+            fi
             if [ "$ATTEMPT" -lt 3 ]; then
               sleep 30
             fi
           done
           if [ -z "$URL" ]; then
-            echo "::error::Could not find the EOIR zip on $PAGE_URL after 3 attempts (last page HTTP status $STATUS). The page may be blocking the runner or may have changed."
+            if [ -n "$UNREADABLE" ]; then
+              echo "::error::Could not read the headers of every zip on $PAGE_URL after 3 attempts, so the newest is unknown. Unreadable: $UNREADABLE"
+            else
+              echo "::error::Could not find the EOIR zip on $PAGE_URL after 3 attempts (last page HTTP status $STATUS). The page may be blocking the runner or may have changed."
+            fi
             exit 1
           fi
           echo "Remote URL:           $URL"
@@ -102,6 +119,13 @@ jobs:
             exit 0
           fi
 
+          # An older zip than the last one processed is not an update
+          if [ -n "$STORED_LAST_MODIFIED" ] && [ "$(date -d "$LAST_MODIFIED" +%s)" -lt "$(date -d "$STORED_LAST_MODIFIED" +%s)" ]; then
+            echo "Newest zip is older than the last one processed — skipping download."
+            echo "changed=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
           # Skip if a data-update PR is already open awaiting merge,
           # so we don't open a duplicate PR each cron run while the previous one sits.
           OPEN=$(gh pr list --state open --base main --json title \
@@ -124,6 +148,7 @@ jobs:
           curl -sf -r -65536 "$URL" | grep -qa A_TblCase.csv
 
           echo "changed=true" >> $GITHUB_OUTPUT
+          echo "url=$URL" >> $GITHUB_OUTPUT
           {
             echo "last_modified<<EOF"
             echo "$LAST_MODIFIED"
@@ -140,4 +165,5 @@ jobs:
     with:
       last_modified: ${{ needs.check.outputs.last_modified }}
       etag: ${{ needs.check.outputs.etag }}
+      download_url: ${{ needs.check.outputs.url }}
     secrets: inherit

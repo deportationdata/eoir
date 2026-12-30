@@ -11,6 +11,10 @@ on:
         required: false
         type: string
         default: ""
+      download_url:
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       last_modified:
@@ -62,11 +66,14 @@ jobs:
           DOWNLOAD_URL: ${{ inputs.download_url }}
         run: |
           mkdir -p inputs_eoir
-          # EOIR changes the filename, so check every zip on its page and take the newest
-          URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
-            echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
-          done | sort -n | tail -1 | cut -d' ' -f2)
-          wget -O eoir_data.zip "${DOWNLOAD_URL:-$URL}"
+          # The update check passes the zip it chose; manual and PR runs look it up here
+          if [ -z "$DOWNLOAD_URL" ]; then
+            # EOIR changes the filename, so check every zip on its page and take the newest
+            DOWNLOAD_URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
+              echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
+            done | sort -n | tail -1 | cut -d' ' -f2)
+          fi
+          wget -O eoir_data.zip "$DOWNLOAD_URL"
           stat -c %s eoir_data.zip > .last_size
 
       - name: Unzip data

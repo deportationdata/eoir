@@ -71,9 +71,9 @@ gc()
 zip_lookup <-
   arrow::read_parquet(paste0(
     "https://media.githubusercontent.com/media/deportationdata/",
-    "us-shapefiles/main/data/zip-xwalk.parquet"
+    "shapefiles/main/data/zip-xwalk.parquet"
   )) |>
-  # us-shapefiles names its columns geoid-first
+  # shapefiles names its columns geoid-first
   transmute(
     zcta,
     state = stusps,
