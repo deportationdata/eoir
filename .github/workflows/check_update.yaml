@@ -35,11 +35,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # EOIR changes the filename, so check every zip on its page and take the newest
-          # The page fetch is sometimes refused or served without the links, so try it a few times
+          # The page is sometimes served without the links, and the file server sometimes
+          # refuses a zip for a minute or more, so try 5 times over about 8 minutes
           PAGE_URL=https://www.justice.gov/eoir/foia-library-0
           PAGE=$(mktemp)
+          ZIP_HEADERS=$(mktemp)
           URL=""
-          for ATTEMPT in 1 2 3; do
+          for ATTEMPT in 1 2 3 4 5; do
             STATUS=$(curl -sL --max-time 60 -o "$PAGE" -w '%{http_code}' "$PAGE_URL" || true)
             LINKS=$(grep -ioE "https?://[^\"']+\.zip" "$PAGE" | sed 's/ /%20/g' || true)
             # Every zip's date must be readable: skipping one could make an older zip look newest
@@ -47,11 +49,16 @@ jobs:
             UNREADABLE=""
             while read -r u; do
               [ -n "$u" ] || continue
-              LM=$(curl -sfI --retry 3 --retry-delay 10 "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)
+              # Keep the status so the log shows why a zip was unreadable (000 = no response)
+              ZIP_STATUS=$(curl -sI --max-time 60 -o "$ZIP_HEADERS" -w '%{http_code}' "$u" || true)
+              LM=""
+              if [ "$ZIP_STATUS" = "200" ]; then
+                LM=$(grep -i '^last-modified:' "$ZIP_HEADERS" | tr -d '\r' | cut -d' ' -f2- || true)
+              fi
               if [ -n "$LM" ]; then
                 DATED+="$(date -d "$LM" +%s) $u"$'\n'
               else
-                UNREADABLE+="$u "
+                UNREADABLE+="$u (HTTP $ZIP_STATUS) "
               fi
             done <<< "$LINKS"
             if [ -n "$DATED" ] && [ -z "$UNREADABLE" ]; then
@@ -66,20 +73,21 @@ jobs:
               echo "  First lines:"
               grep -v '^[[:space:]]*$' "$PAGE" | head -5 | cut -c1-200 | sed 's/^/  | /' || true
             fi
-            if [ "$ATTEMPT" -lt 3 ]; then
-              sleep 30
+            # Wait 30s, 1m, 2m, then 4m: a refusal can outlast a short wait
+            if [ "$ATTEMPT" -lt 5 ]; then
+              sleep $((30 * 2 ** (ATTEMPT - 1)))
             fi
           done
           if [ -z "$URL" ]; then
             if [ -n "$UNREADABLE" ]; then
-              echo "::error::Could not read the headers of every zip on $PAGE_URL after 3 attempts, so the newest is unknown. Unreadable: $UNREADABLE"
+              echo "::error::Could not read the headers of every zip on $PAGE_URL after 5 attempts, so the newest is unknown. Unreadable: $UNREADABLE"
             else
-              echo "::error::Could not find the EOIR zip on $PAGE_URL after 3 attempts (last page HTTP status $STATUS). The page may be blocking the runner or may have changed."
+              echo "::error::Could not find the EOIR zip on $PAGE_URL after 5 attempts (last page HTTP status $STATUS). The page may be blocking the runner or may have changed."
             fi
             exit 1
           fi
           echo "Remote URL:           $URL"
-          HEADERS=$(curl -sfI --retry 3 --retry-delay 10 "$URL")
+          HEADERS=$(curl -sfI --retry 3 --retry-delay 10 --retry-all-errors "$URL")
 
           LAST_MODIFIED=$(echo "$HEADERS" | grep -i "^last-modified:" | tr -d '\r' | cut -d' ' -f2-)
           ETAG=$(echo "$HEADERS" | grep -i "^etag:" | tr -d '\r' | cut -d' ' -f2-)
