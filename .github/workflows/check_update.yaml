@@ -25,6 +25,7 @@ jobs:
       last_modified: ${{ steps.check.outputs.last_modified }}
       etag: ${{ steps.check.outputs.etag }}
       url: ${{ steps.check.outputs.url }}
+      size: ${{ steps.check.outputs.size }}
 
     steps:
       - uses: actions/checkout@v4
@@ -39,8 +40,8 @@ jobs:
           # refuses a zip for a minute or more, so try 5 times over about 8 minutes
           PAGE_URL=https://www.justice.gov/eoir/foia-library-0
           PAGE=$(mktemp)
-          ZIP_HEADERS=$(mktemp)
           URL=""
+          HEADERS=""
           for ATTEMPT in 1 2 3 4 5; do
             STATUS=$(curl -sL --max-time 60 -o "$PAGE" -w '%{http_code}' "$PAGE_URL" || true)
             LINKS=$(grep -ioE "https?://[^\"']+\.zip" "$PAGE" | sed 's/ /%20/g' || true)
@@ -50,19 +51,23 @@ jobs:
             while read -r u; do
               [ -n "$u" ] || continue
               # Keep the status so the log shows why a zip was unreadable (000 = no response)
+              ZIP_HEADERS=$(mktemp)
               ZIP_STATUS=$(curl -sI --max-time 60 -o "$ZIP_HEADERS" -w '%{http_code}' "$u" || true)
               LM=""
               if [ "$ZIP_STATUS" = "200" ]; then
                 LM=$(grep -i '^last-modified:' "$ZIP_HEADERS" | tr -d '\r' | cut -d' ' -f2- || true)
               fi
               if [ -n "$LM" ]; then
-                DATED+="$(date -d "$LM" +%s) $u"$'\n'
+                DATED+="$(date -d "$LM" +%s) $u $ZIP_HEADERS"$'\n'
               else
                 UNREADABLE+="$u (HTTP $ZIP_STATUS) "
               fi
             done <<< "$LINKS"
             if [ -n "$DATED" ] && [ -z "$UNREADABLE" ]; then
-              URL=$(printf '%s' "$DATED" | sort -n | tail -1 | cut -d' ' -f2)
+              NEWEST=$(printf '%s' "$DATED" | sort -n | tail -1)
+              URL=$(echo "$NEWEST" | cut -d' ' -f2)
+              # Compare the headers that dated this zip, not a second request that could differ
+              HEADERS=$(cat "$(echo "$NEWEST" | cut -d' ' -f3)")
               break
             fi
             echo "Attempt $ATTEMPT: page HTTP status $STATUS, $(echo "$LINKS" | grep -c .) zip links on the page, unreadable: ${UNREADABLE:-none}"
@@ -87,7 +92,6 @@ jobs:
             exit 1
           fi
           echo "Remote URL:           $URL"
-          HEADERS=$(curl -sfI --retry 3 --retry-delay 10 --retry-all-errors "$URL")
 
           LAST_MODIFIED=$(echo "$HEADERS" | grep -i "^last-modified:" | tr -d '\r' | cut -d' ' -f2-)
           ETAG=$(echo "$HEADERS" | grep -i "^etag:" | tr -d '\r' | cut -d' ' -f2-)
@@ -157,6 +161,7 @@ jobs:
 
           echo "changed=true" >> $GITHUB_OUTPUT
           echo "url=$URL" >> $GITHUB_OUTPUT
+          echo "size=$SIZE" >> $GITHUB_OUTPUT
           {
             echo "last_modified<<EOF"
             echo "$LAST_MODIFIED"
@@ -174,4 +179,5 @@ jobs:
       last_modified: ${{ needs.check.outputs.last_modified }}
       etag: ${{ needs.check.outputs.etag }}
       download_url: ${{ needs.check.outputs.url }}
+      expected_size: ${{ needs.check.outputs.size }}
     secrets: inherit

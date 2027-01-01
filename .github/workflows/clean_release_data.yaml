@@ -15,6 +15,10 @@ on:
         required: false
         type: string
         default: ""
+      expected_size:
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       last_modified:
@@ -26,6 +30,10 @@ on:
         type: string
         default: ""
       download_url:
+        required: false
+        type: string
+        default: ""
+      expected_size:
         required: false
         type: string
         default: ""
@@ -64,17 +72,39 @@ jobs:
       - name: Download data
         env:
           DOWNLOAD_URL: ${{ inputs.download_url }}
+          EXPECTED_SIZE: ${{ inputs.expected_size }}
         run: |
           mkdir -p inputs_eoir
           # The update check passes the zip it chose; manual and PR runs look it up here
           if [ -z "$DOWNLOAD_URL" ]; then
             # EOIR changes the filename, so check every zip on its page and take the newest
-            DOWNLOAD_URL=$(curl -sfL https://www.justice.gov/eoir/foia-library-0 | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' | while read -r u; do
-              echo "$(date -d "$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2-)" +%s) $u"
-            done | sort -n | tail -1 | cut -d' ' -f2)
+            PAGE_URL=https://www.justice.gov/eoir/foia-library-0
+            LINKS=$(curl -sfL "$PAGE_URL" | grep -ioE "https?://[^\"']+\.zip" | sed 's/ /%20/g' || true)
+            DATED=""
+            while read -r u; do
+              [ -n "$u" ] || continue
+              LM=$(curl -sfI "$u" | grep -i '^last-modified:' | tr -d '\r' | cut -d' ' -f2- || true)
+              # Every zip's date must be readable: an empty date would be read as today and win
+              if [ -z "$LM" ]; then
+                echo "::error::Could not read the headers of $u, so the newest zip is unknown."
+                exit 1
+              fi
+              DATED+="$(date -d "$LM" +%s) $u"$'\n'
+            done <<< "$LINKS"
+            DOWNLOAD_URL=$(printf '%s' "$DATED" | sort -n | tail -1 | cut -d' ' -f2)
+            if [ -z "$DOWNLOAD_URL" ]; then
+              echo "::error::Could not find a zip link on $PAGE_URL."
+              exit 1
+            fi
           fi
           wget -O eoir_data.zip "$DOWNLOAD_URL"
-          stat -c %s eoir_data.zip > .last_size
+          SIZE=$(stat -c %s eoir_data.zip)
+          # The update check passes the size it read: a different size means a different file arrived
+          if [ -n "$EXPECTED_SIZE" ] && [ "$SIZE" != "$EXPECTED_SIZE" ]; then
+            echo "::error::Downloaded $SIZE bytes but the update check saw $EXPECTED_SIZE, so this is not the file it chose."
+            exit 1
+          fi
+          echo "$SIZE" > .last_size
 
       - name: Unzip data
         run: |
